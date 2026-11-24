@@ -243,318 +243,479 @@ int main() {
 \paragraph{Шаблонное решение}
 
 Теперь давайте завернем Scott Meyers Singleton в шаблонное решение.
-Можно написать следующее решение:
-\begin{cppcode}
-template<class T, class Tag>
-class Global {
-public:
-  using type = T;
-  using tag = Tag;
+Давайте поймем какие у нас есть параметры для настройки.
+\begin{enumerate}
+\item Тип данных.
+Тут все просто, я не хочу смешивать конструкцию для обеспечения синглтона и тип, который будет лежать в этом синглтоне.
+В данном случае \verb"T" является типом, который будет храниться внутри синглтона.
 
-  static T& instance() {
-    static T data;
-    return data;
-  }
-};
-\end{cppcode}
-В этом случае можно использовать это решение так:
-\begin{cppcode}
-class A {
-public:
-  void f() const;
-  int g(int) const;
-};
+\item Тег для синглтона.
+Так как глобальный объект у нас будет привязан к типу и обращение к нему будет через тип (а не instance типа), то при фиксированном типе \verb"T" мы будем ссылаться на один и тот же объект.
+Но вообще говоря мы можем захотеть иметь несколько синглтонов типа \verb"T".
+Для их различения нам нужен формальный класс -- \verb"Tag".
 
-using GAmain = Global<A, struct Main>;
-using GAopt = Global<A, struct Optional>;
+\item Аффинити.
+В операционной системе принято разделять процессы и потоки.
+\begin{enumerate}
+\item Процесс.
+Это сущность объединяющая несколько потоков с единой областью виртуальной памяти, которая является общей для всех потоков внутри процесса.
+Операционная система обычно назначает каждому приложению свой процесс для того, чтобы они не могли даже случайно повлиять на память друг друга.
+Это создает изоляцию несвязанных сущностей обращающихся к памяти.
+Адреса внутри процесса имеют смысл только для потоков этого процесса.
+Те же самые адреса в другом процессе будут ссылаться на совсем другую физическую память.
+В частности указатели между процессами передавать не имеет смысла (если только вы специально не настроили общее адресное пространство для процессов, сломав саму их идею).
+
+\item Поток.
+Он же \verb"thread".
+Это единица исполнения функций.
+В языке программирования все делится на данные и функции.
+Данные лежат в памяти (тело функции является данными, но лежат они в отдельной части памяти).
+А функции должны исполняться на ядре процессора.
+Абстракция, которая позволяет запустить любую функцию на ядре процессора и называется потоком.
+Потоки внутри одного процесса могут общаться через общую память.
+Между процессами потоки просто так друг друга не видят.
+У каждого потока есть свой стек для вызова функций.
+\end{enumerate}
+Соответственно глобальные переменные бывают двух видов:%
+\footnote{Глобальные переменные общие для всех процессов языком не предоставляются.
+Но такие абстракции предоставляет сама операционная система и через такие абстракции устанавливается межпроцессорное взаимодействие IPC.}
+\begin{enumerate}
+\item Общая для всех потоков одного процесса.
+\begin{cppcode}[\nonumbers]
+// main.cpp
+int x = 0;
+static int y = 0;
+
+int& function() {
+  static int z = 0;
+  return z;
+}
 
 int main() {
-  GAmain::instance().f();
-  int x = GAmain::instance().g(1);
-  
-  GAopt::instance().f();
-  return 0;
+  x = 1;
+  y = 1;
+  function() = 1;
 }
 \end{cppcode}
-В этом случае у шаблона два параметра:
-\begin{enumerate}
-\item Тип \verb"T" глобального объекта, к которому мы получаем доступ.
+Все указанные выше переменные видимы всем потокам процесса, на главном потоке которого запущена функция \verb"main".
 
-\item Вспомогательный тип \verb"Tag".
-Этот тип нужен, чтобы суметь создать разные глобальные объекты одного типа.
-Действительно, если бы у нас был бы только один параметр, то мы могли бы написать лишь
-\begin{cppcode}
-using GlobalA = Global<A>;
+\item Своя для каждого потока одного процесса.
+\begin{cppcode}[\nonumbers]
+// main.cpp
+thread_local int x = 0;
+static thread_local int y = 0;
+  
+int& function() {
+  static thread_local int z = 0;
+  return z;
+}
+  
+int main() {
+  x = 1;
+  y = 1;
+  function() = 1;
+}
 \end{cppcode}
-В этом случае для класса типа \verb"A" мы больше не сможем создать других глобальных объектов этого же типа.
-Тег по сути позволяет создавать разные объекты одного типа.
-А заодно имя тега подсказывает назначение глобального объекта.
+\end{enumerate}
+При наличии ключевого слова \verb"thread_local", глобальная переменная становится уникальным ресурсом для каждого потока внутри процесса.
+То есть если мы запустим внутри \verb"main" еще один поток, то внутри него переменные \verb"x", \verb"y", \verb"z" будут другими глобальными переменными.
+Так вот аффинити -- это параметр который отвечает за то является ли глобальный ресурс общим на процесс или он уникальный для каждого потока внутри процесса.
+Для обозначения аффинити заведем \verb"enum class" с говорящими именами:
+\begin{cppcode}[\nonumbers]
+enum class Affinity : uint8_t { Process, Thread };
+\end{cppcode}  
+
+\item Инициализатор.
+Глобальный ресурс не обязан быть default constructible.
+И в целом мы не хотим пользователя ресурса напрягать тем, чтобы конструировать его.
+Пользователь должен иметь к нему доступ и знать что это именно тот самый глобальный ресурс, нужного типа, отмеченный нужным тегом и с нужной аффинити.
+А потому инициализатор надо сообщать как параметр шаблона.
 \end{enumerate}
 
-\paragraph{Изменение синтаксиса}
-
-Обратите внимание, как нелепо выглядит обращение к методу глобального объекта
+Значит у нас получается следующий шаблонный класс:
 \begin{cppcode}
-GlobalA::instance().f();
-\end{cppcode}
-Можно добиться более приятного и удобного синтаксиса с помощью прокси объектов аксессоров.
-Сделать это можно так:
-\begin{cppcode}
-template<class Global>
-class Accessor {
+template<class tT, class tTag, Affinity tAffinity, auto tInit>
+class Singleton {
 public:
-  Global::type* operator->() {
-    return &Global::instance();
-  }
-  const Global::type* operator->() const {
-    return &Global::instance();
+  using T = tT;
+  using Tag = tTag;
+  static constexpr Affinity kAffinity = tAffinity;
+  static T& instance() {
+    if constexpr (kAffinity == Affinity::Thread) {
+      static thread_local T obj = tInit();
+      return obj;
+    } else {
+      static T obj = tInit();
+      return obj;
+    }
   }
 };
 \end{cppcode}
-То есть объект аксессор получает доступ к глобальному ресурсу через оператор стрелку.
-Обратите внимание, что \verb"const" проносится сквозь стрелку.
-Это связано с тем, что константный аксессор должен давать только доступ на чтение, а не константный -- любой.
-Тогда использование будет выглядеть так:
+Теперь пользователь должен сделать следующее:
 \begin{cppcode}
-using GlobalA = Global<A, struct Main>;
-using AccessA = Accessor<GlobalA>;
+struct A {
+  A(...); // some constructor
+  void f(int x) const {
+    std::cout << "A::f(" << x << ")\n";
+  }
+};
 
-int main() {
-  AccessA a;
-  a->f();
-  int x = a->g(1);
-  return 0;
+struct Tag_A;
+
+A initiate_A() {
+  Data data = read_from_file();
+  return A(data);
+}
+
+using GlobalA = Singleton<A, Tag_A, Affinity::Process, initiate_A>;
+\end{cppcode}
+И теперь можно пользоваться глобальным ресурсом так:
+\begin{cppcode}
+GlobalA::instance().f(1);
+GlobalA::instance().f(2);
+\end{cppcode}
+Важно понимать, что метод инициализации влияет на тип синглтона.
+А это значит, что разные инициализаторы будут давать разные типы.
+Так же можно сделать дефолтный инициализатор по умолчанию:
+\begin{cppcode}
+namespace detail {
+template<class T>
+T init_default() noexcept(noexcept(T())) {
+  return T();
+}
 }
 \end{cppcode}
-Так код становится более читаемым и менее замусоренным.
+И теперь можно указать:
+\begin{cppcode}
+template<class TT, class TTag, Affinity tAffinity = Affinity::Process, auto tInit = default::init_default<tT>>
+class Singleton { /* implementation */ };
+\end{cppcode}
+Я так же сделал по умолчанию режим обычной глобальной переменной, так что пользователь может написать:
+\begin{cppcode}
+using GlobalA = Singleton<A, TagA>;
+\end{cppcode}
+
+\paragraph{Доступ к объекту}
+
+Можно немного подпилить напильником синтаксис доступа к глобальному ресурсу.
+В начале закроем метод доступа к самому объекту:
+\begin{cppcode}
+template<class TT, class TTag, Affinity tAffinity, auto tInit>
+class Singleton {
+public:
+  using T = TT;
+  using Tag = TTag;
+  static constexpr Affinity kAffinity = tAffinity;
+protected:
+  static T& instance() {
+    if constexpr (kAffinity == Affinity::Thread) {
+      static thread_local T obj = tInit();
+      return obj;
+    } else {
+      static T obj = tInit();
+      return obj;
+    }
+  }
+};
+\end{cppcode}
+Теперь только наследники могут общаться к глобальному ресрсу.
+Заведем такого наследника:
+\begin{cppcode}
+template<class TSingleton>
+class Access : tSingleton {
+  using Singleton = TSingleton;
+public:
+  using T = typename Singleton::T;
+  using Tag = typename Singleton::Tag;
+  static constexpr Affinity kAffinity = Singleton::kAffinity;
+
+  T* operator->() {
+    return Singleton::instance();
+  }
+  const T* operator->() const {
+    return Singleton::instance();
+  }
+  T& operator->() {
+    return &Singleton::instance();
+  }
+  const T& operator->() const {
+    return &Singleton::instance();
+  }
+};
+\end{cppcode}
+Теперь можно получать доступ к глобальному ресурсу так:
+\begin{cppcode}
+Access<GlobalA>()->f(2);
+Access<GlobalA>{}->f(3);
+Access<GlobalA> gate;
+gate->f(4);
+\end{cppcode}
+Еще можно сделать перегрузку с версией доступа по явным параметрами
+\begin{cppcode}
+template<class TT, class TTag, Affinity tAffinity = Affinity::Process, auto tInit = init_default<tT>>
+class Access : Singleton<TT, TTag, rAffinity, tInit> {
+  ...
+};
+\end{cppcode}
+И тогда можно ссылаться к тому же самому ресурсу уже по типу и тэгу:
+\begin{cppcode}
+Access<A, Tag>()->f(2);
+Access<A, Tag>{}->f(3);
+Access<A, Tag> gate;
+gate->f(4);
+\end{cppcode}
+Или еще можно сделать функцию возвращающую указатель на ресурс
+\begin{cppcode}
+template<class Singleton>
+typename Singleton::T* access() {
+  return Access<Singleton>{}.operator->();
+}
+\end{cppcode}
+
+\paragraph{Недостатки}
+
+Обратите внимание, что в имплементации выше тип синглтона зависит от метода инициализации:
+\begin{cppcode}
+template<class tT, class tTag, Affinity tAffinity = Affinity::Process, auto tInit = default::init_default<tT>>
+class Singleton { ... };
+
+A init1() {
+  return A();
+}
+A init2() {
+  return A();
+}
+
+struct Tag;
+
+using GlobalA1 = Singleton<A, Tag, Affinity::Process, init1>;
+using GlobalA2 = Singleton<A, Tag, Affinity::Process, init2>;
+\end{cppcode}
+
+В этом примере \verb"GlobalA1" и \verb"GlobalA2" -- это два разных синглтона хранящие два разных объекта.
+Другая проблема -- переинициализация ресурса в run-time.
+Во-первых, это большой вопрос на сколько это вообще осмысленная операция и вы хотите ее поддерживать.
+Во-вторых, даже если вы хотите ее начать поддерживать, надо будет обратить внимание на то, что \verb"static" переменные в функции только один раз инициализируются потокобезопасно.
+Любая переинициализация ресурса требует аккуратного обращения с памятью и потоками.
+
+\paragraph{Избавление от зависимости}
+
+Раз мы хотим, чтобы глобальный ресурс не зависел от инициализатора, а синглтон принимал его в качестве шаблонного параметра, то надо разделить два класса.
+Заведем следующий класс только хранения ресурса и он будет зависить только от трех параметров:
+\begin{cppcode}
+template<class TT, class TTag, Affinity tAffinity>
+class Global {
+public:
+  using T = TT;
+  using Tag = TTag;
+  static constexpr Affinity kAffinity = tAffinity;
+
+  static std::optional<T>& instance() noexcept {
+    if constexpr (kAffinity == Affinity::Thread) {
+      static thread_local std::optional<T> obj;
+      return obj;
+    } else {
+      static std::optional<T> obj;
+      return obj;
+    }
+  }
+};
+\end{cppcode}
+Обратите внимание, что вместо ресурса \verb"T" мы храним \verb"std::optional<T>" и дефолтно его ициниализируем.
+Это значит что мы просто заводим неинициализированный ресурс.
+И его дефолтная инициализация просто выделяет память под объект, но не создает его.
+И это выделение памяти потоко безопасно.
+А далее, вообще говоря любая попытка присвоить этому ресурсу значение уже не будет защищено и дает data race.
+Теперь давайте заведем новый Singleton:
+\begin{cppcode}
+template<class TT, class TTag, Affinity tAffinity = Affinity::Process,
+         auto tInit = DefaultCtor<TType>::init>
+class Singleton {
+protected:
+  using Global = Global<TType, TTag, tAffinity>;
+
+public:
+  using T = TT;
+  using Tag = TTag;
+  static constexpr Affinity kAffinity = tAffinity;
+
+protected:
+  static T& instance() { ... }
+
+private:
+  static bool init() { .. }
+};
+\end{cppcode}
+В первой строчке мы заводим псевдоним \verb"Global" через который будет обеспечиваться доступ к ресурсу.
+Таким образом обеспечивается доступ к ресурсу независимо от выбора иницилизатора.
+Так же сам инициализатор теперь имеет другой вид:
+\begin{cppcode}
+template<class T>
+class DefaultCtor {
+public:
+  static void init(std::optional<T>& obj) {
+    obj.emplace();
+  }
+};
+\end{cppcode}
+Он не возвращает объект, а принимает по ссылке контейнер \verb"std::optional" и создает в нем объект с помощью \verb"emplace" метода.
+Теперь нам нужен потоко безопасный метод для инициализации.
+Память у нас и так уже выделяется потоко безопасно, когда мы обратимся к объекту:
+\begin{cppcode}
+std::optional<T>& ref = Global::instance();
+\end{cppcode}
+И потокобезопасное исполнение следует из того, что самая первая успешная инициализация \verb"static" переменной внутри функции защищено имплементацией и гарантируется языком.
+Для того, чтобы теперь инициализировать объект внутри \verb"std::optional" не нужно самому использовать \verb"mutex"-ы или другие низкоуровневые механизмы.
+Давайте используем другую \verb"static" переменную, чтобы в ее конструкторе произошла инициализация нужного нам ресурса.
+Вставить этот флаг надо в метод обращения к ресурсу, который будет объявлен внутри Singleton:
+\begin{cppcode}
+template<class TType, class TTag = detail::Tag,
+         Affinity tAffinity = Affinity::Process,
+         auto tInit = detail::DefaultCtor<TType>::init>
+class Singleton {
+...
+protected:
+  static T& instance() {
+    if constexpr (kAffinity == Affinity::Thread) {
+      [[maybe_unused]] static thread_local const bool ready = init();
+      return *Global::instance();
+    } else {
+      [[maybe_unused]] static const bool ready = init();
+      return *Global::instance();
+    }
+  }
+...
+};
+\end{cppcode}
+В качестве статической переменной я беру булев флаг \verb"ready" и инициализирую его с помощью функции \verb"init" (это не \verb"tInit", которая указана в параметрах шаблона).
+Язак гарантирует, что вызов \verb"init" является потокобезопасным, так как он инициализирует \verb"static" переменную внутри функции.
+И вот уже внутри функция \verb"init" в качестве side-effect-а инициализирует нужный нам глобальный ресурс.
+А в строчке с \verb"return" мы просто обращаемся к глобальному ресурсу и вытаскиваем его из \verb"std::optional" (он уже инициализирован).
+Вот как выглядит функция \verb"init":
+\begin{cppcode}
+private:
+  static bool init() {
+    std::optional<T>& obj = Global::instance();
+    assert(!obj.has_value());
+    tInit(obj);
+    assert(obj.has_value());
+    return true;
+  }
+\end{cppcode}
+Мы читаем ссылку на объект и проверяем лежит ли там уже какое-либо значение.
+Потом вызываем инициализацию ресурса \verb"tInit(obj)".
+По завершению возвращаем \verb"true" (тут на самом деле не важно что вернуть от \verb"ready" нам нужна лишь защита для потокобезопасности, а не значение флага, оно будет болтаться до конца жизни программы без дела).
+На самом деле можно даже сократить это так:
+\begin{cppcode}
+private:
+  static bool init() {
+    tInit(Global::instance());
+    return true;
+  }
+\end{cppcode}
+Если вам все равно на проверку \verb"assert"-ов.
 
 \subsection{Singleton с параметрами}
 \label{section::SingletonParams}
 
-Следующий большой вопрос: а что делать, если нам не подходит дефолтный конструктор для глобального объекта?
-Как тогда организовать код, чтобы можно было создать этот объект с нужными параметрами?
-Тут есть следующая проблема: только первое обращение к глобальному ресурсу должно его инициализировать, а все остальные обращения должны его просто использовать.
-Это автоматически означает, что мы должны знать, какое обращение является первым и организовать все остальные обращения после инициализации.
-В частности это означает, что такие глобальные ресурсы нужно инициализировать руками до первого использования.
-Для простейшего решения нам нужна глобальная переменная, к которой есть доступ из двух вспомогательных функций: одна инициализирует эту переменную, а другая предоставляет доступ.
-По умолчанию в языке нет механизма, чтобы шарить между функциями одну вспомогательную глобальную переменную.
-Потому нужны другие механизмы для ограничения несанкционированного доступа к ресурсу.
-Кроме того, нам теперь нужно предоставлять доступ к неинициализированному ресурсу.
+\paragraph{Преинициализация ресурса}
 
-\paragraph{Концепция решения}
-
-Ресурс можно хранить на куче или в статической памяти.
-\begin{center}
-\begin{tabular}{cc}
-{
-\begin{minipage}[\baselineskip]{8cm}
-В статической памяти.
-\begin{cppcode}[numbers=none]
-class A { ... };
-
-std::optional<A>& data() {
-  static std::optional<A> a;
-  return a;
-}
-\end{cppcode}
-\end{minipage}
-}&{
-\begin{minipage}[\baselineskip]{8cm}
-На куче.
-\begin{cppcode}[numbers=none]
-class A { ... };
-
-std::unique_ptr<A>& data() {
-  static std::unique_ptr<A> a;
-  return a;
-}
-\end{cppcode}
-\end{minipage}
-}\\
-\end{tabular}
-\end{center}
-Теперь можно создать методы инициализации и доступа к данным.
-\begin{center}
-\begin{tabular}{cc}
-{
-\begin{minipage}[\baselineskip]{8cm}
-В статической памяти.
-\begin{cppcode}[numbers=none]
-template<class... Args>
-A& initialize(Args&&... args) {
-  assert(!data());
-  data() = std::make_optional<A>(
-             std::forward<Args>(args)...);
-  return *data();
-}
-
-A& instance() {
-  assert(data());
-  return *data();
-}
-\end{cppcode}
-\end{minipage}
-}&{
-\begin{minipage}[\baselineskip]{8cm}
-На куче.
-\begin{cppcode}[numbers=none]
-template<class... Args>
-A& initialize(Args&&... args) {
-  assert(!data());
-  data() = std::make_unique<A>(
-             std::forward<Args>(args)...);
-  return *data();
-}
-
-A& instance() {
-  assert(data());
-  return *data();
-}
-\end{cppcode}
-\end{minipage}
-}\\
-\end{tabular}
-\end{center}
-Тогда можно использовать данный глобальный ресурс следующим образом:
+В текущем варианте преинициализация ресурса выполянется обращением к нему:
 \begin{cppcode}
-int main() {
-  //instance().f(); // assert(data()) failed! the object is not initialized yet
-
-  initialize(1, "123");
-  //initialize(1, "abc"); // assert(!data()) failed! reinitialization of the object
-  
-  instance().f();
-  instance().f();
-  return 0;
-}
+using GlobalA = Singleton<A, Tag>;
+...
+GlobalA::instance();
 \end{cppcode}
+Например мы хотим заранее инициализировать глобальный ресурс в самом начале функции \verb"main" до начала исполнения программы, чтобы потом первый вызов не был дорогим.
+Но строчка выше мало говорит о том, что мы в ней делаем и кажется, что в ней нет смысла (но как раз невидимый side-effect выполняет всю работу).
+Чтобы быть более явным, можно ввести специальную функцию для преинициализации.
+Кроме того, из строки выше не ясно с какими параметрами инициализируется глобальный ресурс.
+Понятно, что где-то там внутри спрятан инициализатор, но тут он тоже не виден.
+А раз вы хотите преинициализировать ресурс в конкретной точке программы, то скорее всего вы уже знаете все нужные параметры и мрожете их указать явно.
 
-\paragraph{Шаблонное решение}
-
-Теперь завернем это в шаблонное решение.
-Я напишу на примере \verb"optional", для указателя делается аналогично.
+Если объект надо создать конкретными аргументами то можно сделать следующее:
 \begin{cppcode}
-template<class T, class Tag>
-class Global {
-public:
-  using type = T;
-  using tag = Tag;
-
-  template<class... Args>
-  static T& initialize(Args&&... args) {
-    assert(!data());
-    data() = std::make_optional<T>(std::forward<Args>(args)...);
-    return *data();
-  }
-  static T& instance() {
-    assert(data());
-    return *data();
-  }
-private:
-  static std::optional<T>& data() {
-    static std::optional<T> object;
-    return object;
-  }
-};
-\end{cppcode}
-Также можно сделать класс аксессор для удобства:
-\begin{cppcode}
-template<class G>
-class Accessor {
-public:
-  using T = typename G::type;
-
-  const T* operator->() const {
-    return &G::instance();
-  }
-  T* operator->() {
-    return &G::instance();
-  }
-};
-\end{cppcode}
-И теперь этим можно пользоваться так:
-\begin{cppcode}
-class A { ... };
-
-using GlobalA = Global<A, struct Main>;
-using AccessA = Accessor<GlobalA>;
-
-int main() {
-  GlobalA::initialize(1, "123");
-  GlobalA::instance().f();
-  
-  AccessA a;
-  a->f();
-  return 0;  
-}
-\end{cppcode}
-При наличии класса аксессора можно закрыть доступ по \verb"instance", чтобы избежать уродливого синтаксиса так:
-\begin{center}
-\begin{tabular}{cc}
-{
-\begin{minipage}[\baselineskip]{8cm}
-\begin{cppcode}[numbers=none]
-template<class T, class Tag>
-class Global {
-public:
-  using type = T;
-  using tag = Tag;
-
-  template<class... Args>
-  static T& initialize(Args&&... args) {
-    assert(!data());
-    data() = std::make_optional<T>(
-               std::forward<Args>(args)...);
-    return *data();
-  }
+template<class Singleton>
+class Control : protected Singleton {
 protected:
-  static T& instance() {
-    assert(data());
-    return *data();
+  using Global = typename Singleton::Global;
+
+public:
+  using T = typename Singleton::T;
+
+  static void preinit() {
+    [[maybe_unused]] auto& ref = Singleton::instance();
+  }
+
+  template<class... Args>
+  static void init(Args&&... args) {
+    std::optional<T>& obj = Global::instance();
+    obj.emplace(std::forward<Args>(args)...);
+  }
+};
+\end{cppcode}
+Метод \verb"preinit" лишь насильно вызывает обращение к ресурсу из синглтона через \verb"Singleton::instance".
+Это корректно инициализирует ресурс единожды с помощью side-effect-а при инициализации \verb"ready".
+Инициализация все еще происходит с помощью \verb"tInit".
+Однако, метод \verb"init" позволяет явно сконструировать ресурс в обход \verb"Singleton::instance" обращаясь напрямую к \verb"Global::instance", что не триггерит флаг \verb"ready".
+В этом случае нужно чуть-чуть изменить \verb"Singleton::init", а именно теперь он может увидеть уже инициализированный объект.
+\begin{cppcode}
+private:
+  static bool init() {
+    std::optional<T>& obj = Global::instance();
+    if (!obj.has_value()) {
+      tInit(obj);
+    }
+    assert(obj.has_value());
+    return true;
+  }
+\end{cppcode}
+Однако, \verb"init" не является ни в каком смысле потокобезопасным.
+Потому вы можете с помощью него явно преинициализировать глобальный ресурс до старта других потоков:
+\begin{cppcode}
+Control<GlobalA>::init(1, "123");
+\end{cppcode}
+И потом уже можно смело пользоваться им через аксессор:
+\begin{cppcode}
+Access<GlobalA>()->f(1);
+\end{cppcode}
+И если все таки хочется сделать потокобезопасным и этот метод, то я могу для начала предложить такое решение:
+\begin{cppcode}
+public:
+  template<class... Args>
+  static void init(Args&&... args) {
+    if constexpr (kAffinity == Affinity::Thread) {
+      [[maybe_unused]] static thread_local const bool ready = init_(std::forward<Args>(args)...);
+      return *Global::instance();
+    } else {
+      [[maybe_unused]] static const bool ready = init_(std::forward<Args>(args)...);
+      return *Global::instance();
+    }    
   }
 private:
-  static std::optional<T>& data() {
-    static std::optional<T> object;
-    return object;
+  template<class... Args>
+  static bool init_(Args&&... args) {
+    std::optional<T>& obj = Global::instance();
+    assert(!obj.has_value());
+    obj.emplace(std::forward<Args>(args)...);
+    assert(obj.has_value());
+    return true;
   }
-};
 \end{cppcode}
-\end{minipage}
-}&{
-\begin{minipage}[\baselineskip]{8cm}
-\begin{cppcode}[numbers=none]
-template<class G>
-class Accessor : G {
-public:
-  using T = typename G::type;
-
-  const T* operator->() const {
-    return &G::instance();
-  }
-  T* operator->() {
-    return &G::instance();
-  }
-};
-
-class A { ... };
-
-using GlobalA = Global<A, struct Main>;
-using AccessA = Accessor<GlobalA>;
-
-int main() {
-  GlobalA::initialize(1, "123");
-  AccessA a;
-  a->f();
-  return 0;  
-}
+Вот тут главный недостаток -- у каждой функции существует свой флаг \verb"ready" и потому \verb"init" с параметрами разного типа будет перезапускаться.
+А именно вот такое возможно:
+\begin{cppcode}
+// initializes the first time
+Control<GlobalA>::init(1, "123");
+// initializes the second time
+Control<GlobalA>::init(1);
 \end{cppcode}
-\end{minipage}
-}\\
-\end{tabular}
-\end{center}
-В этом случае \verb"Accessor" является производным классом, что позволяет ему иметь доступ к защищенным методам.
-При этом это никак не влияет на содержимое объекта класса \verb"Accessor", потому что базовый класс с глобальным ресурсом не содержит никаких переменных и методов класса (только статические = глобальные методы).
-Также обратите внимание на проброску \verb"const" сквозь оператор стрелку.
+И тут есть еще одно опасное место.
+Флаг \verb"ready" защищает только конструктор.
+То есть два потока не могут одновременно инициализировать флаг, а значит и глобальный ресурс им защищаемый.
+Однако, никто не мешает в одном потоке обратиться к текущему ресурсу и вызвать его метод, а в другом потоке вызвать переинициализацию.
+Так что это абсолютно бесполезная попытка защитить что-то.
+В таком случае лучше спрятать переинициализацию внутрь самого типа \verb"T" и добиться его потокобезопасного поведения, а не городить вот такие костыли.
 
 \subsection{Классическое решение}
 
@@ -680,7 +841,7 @@ public:
 };
 
 
-using GlobalA = Global<A, struct Main>;
+using GlobalA = Singleton<A, struct Main>;
 using AccessA = Accessor<GlobalA>;
 \end{cppcode}
 \end{minipage}
@@ -696,7 +857,7 @@ public:
   }
 };
 
-using GlobalB = Global<B, struct Main>;
+using GlobalB = Singleton<B, struct Main>;
 using AccessB = Accessor<GlobalB>;
 \end{cppcode}
 \end{minipage}
@@ -726,6 +887,8 @@ private:
 Однако, мы не можем теперь использовать \verb"B" как глобальный ресурс с дефолтным конструктором, так как у нас больше его нет.
 В этом случае можно добавить дефолтный конструктор, в котором инициализация идет с помощью глобального ресурса \verb"A".
 \begin{cppcode}
+using GlobalA = Singleton<A, struct Main>;
+
 class B {
 public:
   B() = default;
@@ -735,14 +898,14 @@ public:
     std::cout << "B::f()\n";
   }
 private:
-  A* a_ = &A::instance(); // need to implement this method in Global
+  A* a_ = &*access<GlobalA>();
 };
 \end{cppcode}
-По-хорошему порядок создания и разрушения глобальных объектов должен гарантировать, что объект \verb"A::instance" доступный по указателю \verb"a_" будет жив, пока жив объект типа \verb"B".
+По-хорошему порядок создания и разрушения глобальных объектов должен гарантировать, что объект, доступный через \verb"access<GlobalA>()", будет жив, пока жив объект типа \verb"B".
 
 
 Другой подход -- сделать инициализацию всех объектов явной и передавать все аргументы явно.
-Тут я воспользуюсь шаблоном \verb"Global" из раздела~\ref{section::SingletonParams}.
+Тут я воспользуюсь шаблоном \verb"Singleton" из раздела~\ref{section::SingletonParams}.
 \begin{center}
 \begin{tabular}{cc}
 {
@@ -759,7 +922,7 @@ public:
 
 
 
-using GlobalA = Global<A, struct Main>;
+using GlobalA = Singleton<A, struct Main>;
 using AccessA = Accessor<GlobalA>;
 \end{cppcode}
 \end{minipage}
@@ -777,7 +940,7 @@ private:
   A* a_;
 };
 
-using GlobalB = Global<B, struct Main>;
+using GlobalB = Singleton<B, struct Main>;
 using AccessB = Accessor<GlobalB>;
 \end{cppcode}
 \end{minipage}
@@ -787,8 +950,8 @@ using AccessB = Accessor<GlobalB>;
 Тогда это будет использоваться так
 \begin{cppcode}
 int main() {
-  GlobalA::initialize();
-  GlobalB::initialize(*AccessA());
+  Control<GlobalA>::init();
+  Control<GlobalB>::init(*AccessA());
   
   AccessA a;
   a->f();
@@ -797,7 +960,7 @@ int main() {
   return 0;
 }
 \end{cppcode}
-Здесь я подразумеваю, что у аксессора кроме оператора стрелки есть еще оператор \verb"operator*", который возвращает ссылку на глобальный ресурс.
+\verb"operator*" у аксессора возвращает ссылку на глобальный ресурс.
 Таким образом мы получим глобальные ресурсы инициализированные в правильном порядке.
 Отсутствие явной зависимости между классами \verb"A" и \verb"B" в аргументах конструктора для \verb"B" влечет к проблемам при инициализации.
 Действительно, если написать:
@@ -815,7 +978,11 @@ public:
 };
 
 
-using GlobalA = Global<A, struct Main>;
+void requireA(std::optional<A>& obj) {
+  assert(obj.has_value());
+}
+
+using GlobalA = Singleton<A, struct Main, Affinity::Process, requireA>;
 using AccessA = Accessor<GlobalA>;
 \end{cppcode}
 \end{minipage}
@@ -833,7 +1000,7 @@ public:
   }
 };
 
-using GlobalB = Global<B, struct Main>;
+using GlobalB = Singleton<B, struct Main>;
 using AccessB = Accessor<GlobalB>;
 \end{cppcode}
 \end{minipage}
@@ -847,8 +1014,8 @@ using AccessB = Accessor<GlobalB>;
 \begin{minipage}[\baselineskip]{8cm}
 \begin{cppcode}[numbers=none]
 int main() {
-  GlobalA::initialize();
-  GlobalB::initialize();
+  Control<GlobalA>::init();
+  Control<GlobalB>::init();
   
   AccessA a;
   a->f();
@@ -862,8 +1029,8 @@ int main() {
 \begin{minipage}[\baselineskip]{8cm}
 \begin{cppcode}[numbers=none]
 int main() {
-  GlobalB::initialize();  // UB
-  GlobalA::initialize();
+  Control<GlobalB>::init();  // UB
+  Control<GlobalA>::init();
   
   AccessA a;
   a->f();
@@ -882,38 +1049,31 @@ int main() {
 
 \subsection{Преинициализация ресурсов}
 
-Существует еще одна ситуация, когда нам может понадобиться вызвать инициализацию глобальных ресурсов руками.
-Обратите внимание, что для Scott Meyers Singleton первое обращение к методу \verb"instance" дорогое, потому что требует инициализации ресурсов.
-Если для вас это критично и вы хотите заранее инициализировать все глобальные ресурсы, то можно заранее вызвать метод обращения к ресурсу. 
-Однако, если вы используете шаблон из раздела~\ref{section::Singleton}, то на стороне пользователя код будет выглядеть странно и не понятно:
+Первое обращение через \verb"access" дорогое, потому что тогда выполняется \verb"tInit".
+Если объект нужно создать заранее, выброшенный вызов \verb"access" не говорит, зачем он стоит:
 \begin{cppcode}
 class A { ... };
 
-using GlobalA = Global<A, struct Main>;
-using AccessA = Accessor<GlobalA>;
+using GlobalA = Singleton<A, struct Main>;
 
 int main() {
-  GlobalA::instance(); // initialization
+  access<GlobalA>(); // initialization
   
-  GlobalA::instance().f();
-  AccessA a;
-  a->f();
+  access<GlobalA>()->f();
   return 0;
 }
 \end{cppcode}
-В этом случае лучше перейти на решение из раздела~\ref{section::SingletonParams} даже при использовании дефолтных конструкторов.
+Для прогрева есть \verb"preinit" из раздела~\ref{section::SingletonParams}.
+Он вызывает \verb"instance", а значит тот же \verb"tInit", и не заменяет уже созданный объект.
 \begin{cppcode}
 class A { ... };
 
-using GlobalA = Global<A, struct Main>;
-using AccessA = Accessor<GlobalA>;
+using GlobalA = Singleton<A, struct Main>;
 
 int main() {
-  GlobalA::initialize();
+  Control<GlobalA>::preinit();
   
-  GlobalA::instance().f();
-  AccessA a;
-  a->f();
+  access<GlobalA>()->f();
   return 0;
 }
 \end{cppcode}
@@ -931,7 +1091,7 @@ int main() {
 \begin{cppcode}
 int function(int x, double y, const B& z) {
   // some code
-  GlobalA::instance().f();
+  access<GlobalA>()->f();
   //some code
   return /*something*/;
 }
@@ -957,7 +1117,7 @@ int main() {
 Теперь такой вызов перестанет компилироваться.
 Исправить ситуацию можно так:
 \begin{cppcode}
-int function(int x, double y, const B& z, A& obj =  GlobalA::instance()) {
+int function(int x, double y, const B& z, A& obj = *access<GlobalA>()) {
   // some code
   obj.f();
   //some code
@@ -985,7 +1145,7 @@ int function(int x, double y, const B& z, A& obj) {
 }
 
 int function(int x, double y, const B& z) {
-  return function(x, y, z, GlobalA::instance());
+  return function(x, y, z, *access<GlobalA>());
 }
 \end{cppcode}
 Теперь старая функция определена в терминах новой функции.
@@ -1011,7 +1171,7 @@ class A {
 public:
   void function() const {
     // some code
-    GlobalB::instance().f();
+    access<GlobalB>()->f();
     // some code
   }
 private:
@@ -1032,13 +1192,13 @@ private:
 \begin{cppcode}
 class A {
 public:
-  void function(GlobalB& obj) const {
+  void function(B& obj) const {
     // some code
     obj.f();
     // some code
   }
   void function() const {
-    function(GlobalB::instance());
+    function(*access<GlobalB>());
   }
 private:
   S data_;
@@ -1048,11 +1208,11 @@ private:
 \begin{cppcode}
 class A {
   struct Main;
-  using MyGlobalB = Global<B, Main>;
+  using MyGlobalB = Singleton<B, Main>;
 public:
   void function() const {
     // some code
-    MyGlobalB::instance().f(); // A::MyGlobalB is used here
+    access<MyGlobalB>()->f(); // A::MyGlobalB is used here
     // some code
   }
 private:
@@ -1079,7 +1239,7 @@ private:
   }
   
   S data_;
-  std::reference_wrapper<B> obj_ = GlobalB::instance();
+  std::reference_wrapper<B> obj_ = *access<GlobalB>();
 };
 \end{cppcode}
 Тут хранение происходит в \verb"reference_wrapper" для обеспечения value semantics класса.
@@ -1106,7 +1266,7 @@ private:
     return obj_.get();
   }
 
-  std::reference_wrapper<B> obj_ = GlobalB::instance();
+  std::reference_wrapper<B> obj_ = *access<GlobalB>();
   S data_ = obj();
 };
 \end{cppcode}
@@ -1181,8 +1341,8 @@ private:
 };
 
 inline Logger& main_logger() {
-  using MainLogger = Global<Logger, struct Main>;
-  return MainLogger::instance();
+  using MainLogger = Singleton<Logger, struct Main>;
+  return *access<MainLogger>();
 }
 \end{cppcode}
 Теперь использование будет выглядеть как-то так
@@ -1319,27 +1479,27 @@ template<class T>
 class CTorCheck {
 public:
   CTorCheck() {(*@\cpplabel{global-ctor-first}@*)
-    GCounter::instance().increase_ctor();
+    access<GCounter>()->increase_ctor();
   }
   CTorCheck(const CTorCheck&) {
-      GCounter::instance().increase_copy_ctor();
+      access<GCounter>()->increase_copy_ctor();
   }
   CTorCheck(CTorCheck&&) noexcept {
-      GCounter::instance().increase_move_ctor();
+      access<GCounter>()->increase_move_ctor();
   }
   CTorCheck& operator=(const CTorCheck&) {
-    GCounter::instance().increase_copy_asgmnt();
+    access<GCounter>()->increase_copy_asgmnt();
     return *this;
   }
   CTorCheck& operator=(CTorCheck&&) noexcept {
-    GCounter::instance().increase_move_asgmnt();
+    access<GCounter>()->increase_move_asgmnt();
     return *this;
   }
   ~CTorCheck() {
-    GCounter::instance().increase_dtor();
+    access<GCounter>()->increase_dtor();
   }(*@\cpplabel{global-ctor-last}@*)
 private:
-  using GCounter = Global<Counter, struct Tag>;(*@\cpplabel{global-counter-alias}@*)
+  using GCounter = Singleton<Counter, struct Tag>;(*@\cpplabel{global-counter-alias}@*)
 };
 \end{cppcode}
 Давайте поясним, что тут происходит.
@@ -1347,7 +1507,7 @@ private:
 \item В строке~\ref{global-counter-alias} заводится глобальный объект типа \verb"Counter".
 Обратите внимание, что полный тип будет следующий
 \begin{cppcode}[numbers = none]
-using GCounter = Global<Counter, CTorCheck<T>::Tag>;
+using GCounter = Singleton<Counter, CTorCheck<T>::Tag>;
 \end{cppcode}
 Таким образом для разных типов \verb"T" будут созданы разные счетчики.
 
