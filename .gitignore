@@ -285,3 +285,5 @@ Plotting/
 # Ignore compiled file
 # main.pdf
 tmp*.*
+
+.DS_Store
