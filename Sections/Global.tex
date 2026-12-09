@@ -387,7 +387,8 @@ T init_default() noexcept(noexcept(T())) {
 \end{cppcode}
 И теперь можно указать:
 \begin{cppcode}
-template<class TT, class TTag, Affinity tAffinity = Affinity::Process, auto tInit = default::init_default<tT>>
+template<class TT, class TTag, Affinity tAffinity = Affinity::Process,
+         auto tInit = default::init_default<tT>>
 class Singleton { /* implementation */ };
 \end{cppcode}
 Я так же сделал по умолчанию режим обычной глобальной переменной, так что пользователь может написать:
@@ -452,7 +453,8 @@ gate->f(4);
 \end{cppcode}
 Еще можно сделать перегрузку с версией доступа по явным параметрами
 \begin{cppcode}
-template<class TT, class TTag, Affinity tAffinity = Affinity::Process, auto tInit = init_default<tT>>
+template<class TT, class TTag, Affinity tAffinity = Affinity::Process,
+         auto tInit = init_default<tT>>
 class Access : Singleton<TT, TTag, rAffinity, tInit> {
   ...
 };
@@ -476,7 +478,8 @@ typename Singleton::T* access() {
 
 Обратите внимание, что в имплементации выше тип синглтона зависит от метода инициализации:
 \begin{cppcode}
-template<class tT, class tTag, Affinity tAffinity = Affinity::Process, auto tInit = default::init_default<tT>>
+template<class tT, class tTag, Affinity tAffinity = Affinity::Process,
+         auto tInit = default::init_default<tT>>
 class Singleton { ... };
 
 A init1() {
@@ -971,18 +974,16 @@ int main() {
 \begin{cppcode}[numbers=none]
 class A {
 public:
-
   void f() const {
     std::cout << "A::f()\n";
   }
 };
-
-
 void requireA(std::optional<A>& obj) {
   assert(obj.has_value());
 }
 
-using GlobalA = Singleton<A, struct Main, Affinity::Process, requireA>;
+using GlobalA = Singleton<A, struct Main,
+            Affinity::Process, requireA>;
 using AccessA = Accessor<GlobalA>;
 \end{cppcode}
 \end{minipage}
